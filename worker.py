@@ -24,11 +24,7 @@ async def construire_message(name: str) -> tuple[str, str]:
     return message, datetime.now(UTC).isoformat()
 
 
-@workflows.workflow.define(
-    name="premier-test",
-    workflow_display_name="Premier test",
-    workflow_description="Premier workflow d'Alexandre : vérifie que la mécanique déploiement + planification fonctionne.",
-)
+@workflows.workflow.define(name="premier-test")
 class PremierTestWorkflow:
     @workflows.workflow.entrypoint
     async def run(self, input: PremierTestInput) -> PremierTestOutput:
