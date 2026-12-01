@@ -47,40 +47,27 @@ class VeilleOutput(BaseModel):
 
 @workflows.activity()
 async def collecter_veille_agences(sujet: str, jours: int, periode: str) -> str:
-    """Interroge un agent de recherche d'actualités premium (dépêches d'agences, AFP en priorité)."""
+    """Recherche d'actualités premium (dépêches d'agences, AFP en priorité) via l'API Conversations."""
     client = get_mistral_client()
-    agent = await asyncio.to_thread(
-        client.beta.agents.create,
+    reponse = await client.beta.conversations.start_async(
         model="mistral-medium-latest",
-        name="veille-afp-ponctuel",
-        description="Agent de veille d'actualité par recherche premium, dépêches d'agences en priorité.",
-        instructions=(
-            "Tu es un veilleur d'actualité professionnel, standard agence de presse : "
-            "rigueur factuelle, neutralité, concision. Tu utilises la recherche premium "
-            "pour trouver les articles d'agences (AFP, Reuters) et de presse de référence. "
-            "Tu ne fabriques jamais un fait, une citation, un chiffre ou une source. "
-            "Tu réponds toujours en français."
-        ),
+        inputs=[
+            {
+                "role": "user",
+                "content": (
+                    f"Aujourd'hui, nous sommes le {periode}. Rédige une veille d'actualité sur : "
+                    f"{sujet}, couvrant les {jours} derniers jours. "
+                    "Recherche d'abord les dépêches d'agences (AFP en priorité), puis la presse "
+                    "de référence. Format attendu : un titre avec la période, puis 5 à 10 points "
+                    "factuels du plus important au moins important, chacun daté et avec le nom "
+                    "de sa source, puis une ligne « À surveiller » avec les prochains "
+                    "rendez-vous attendus. Si l'actualité de la semaine est pauvre, dis-le "
+                    "clairement au lieu de remplir avec du hors-sujet."
+                ),
+            }
+        ],
         tools=[{"type": "web_search_premium"}],
     )
-    try:
-        reponse = await asyncio.to_thread(
-            client.beta.conversations.start,
-            agent_id=agent.id,
-            inputs=(
-                f"Aujourd'hui, nous sommes le {periode}. Rédige une veille d'actualité sur : "
-                f"{sujet}, couvrant les {jours} derniers jours. "
-                "Recherche d'abord les dépêches d'agences (AFP en priorité), puis la presse "
-                "de référence. Format attendu : un titre avec la période, puis 5 à 10 points "
-                "factuels du plus important au moins important, chacun daté et avec le nom "
-                "de sa source, puis une ligne « À surveiller » avec les prochains "
-                "rendez-vous attendus. Si l'actualité de la semaine est pauvre, dis-le "
-                "clairement au lieu de remplir avec du hors-sujet."
-            ),
-        )
-    finally:
-        await asyncio.to_thread(client.beta.agents.delete, agent_id=agent.id)
-
     textes = []
     for element in reponse.outputs:
         contenu = getattr(element, "content", None)
