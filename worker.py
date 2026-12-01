@@ -44,7 +44,7 @@ async def main() -> None:
         loop.add_signal_handler(stop_signal, _stop, stop_signal)
 
     try:
-        await workflows.run_worker([PremierTestWorkflow, construire_message])
+                await workflows.run_worker([PremierTestWorkflow])
     except asyncio.CancelledError:
         print("Worker arrêté proprement.", flush=True)
 
