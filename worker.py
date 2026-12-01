@@ -46,7 +46,7 @@ class VeilleOutput(BaseModel):
 
 
 @workflows.activity()
-async def collecter_veille_agences(sujet: str, jours: int, periode: str) -> str:
+async def collecter_veille_agences(sujet: str, aujourdhui: str, periode: str) -> str:
     """Recherche d'actualités premium (dépêches d'agences, AFP en priorité) via l'API Conversations."""
     client = get_mistral_client()
     reponse = await client.beta.conversations.start_async(
@@ -55,14 +55,17 @@ async def collecter_veille_agences(sujet: str, jours: int, periode: str) -> str:
             {
                 "role": "user",
                 "content": (
-                    f"Aujourd'hui, nous sommes le {periode}. Rédige une veille d'actualité sur : "
-                    f"{sujet}, couvrant les {jours} derniers jours. "
-                    "Recherche d'abord les dépêches d'agences (AFP en priorité), puis la presse "
-                    "de référence. Format attendu : un titre avec la période, puis 5 à 10 points "
-                    "factuels du plus important au moins important, chacun daté et avec le nom "
-                    "de sa source, puis une ligne « À surveiller » avec les prochains "
-                    "rendez-vous attendus. Si l'actualité de la semaine est pauvre, dis-le "
-                    "clairement au lieu de remplir avec du hors-sujet."
+                    f"Aujourd'hui, nous sommes le {aujourdhui}. Rédige une veille d'actualité sur : "
+                    f"{sujet}, pour la période {periode} exclusivement. "
+                    "Recherche les dépêches d'agences (AFP en priorité) et les articles de presse "
+                    "de référence publiés entre ces deux dates. "
+                    f"Le titre de la veille doit contenir la période exacte « {periode} » : "
+                    "n'utilise aucune autre période, ne recalcule pas les dates. "
+                    "Ensuite : 5 à 10 points factuels du plus important au moins important, "
+                    "chacun daté et avec le nom de sa source, puis une ligne « À surveiller » "
+                    "avec les prochains rendez-vous attendus. "
+                    "Si l'actualité de la période est pauvre, dis-le clairement au lieu de "
+                    "remplir avec du hors-sujet ou avec des événements antérieurs à la période."
                 ),
             }
         ],
@@ -80,21 +83,25 @@ async def collecter_veille_agences(sujet: str, jours: int, periode: str) -> str:
 
 
 @workflows.activity()
-async def horodater() -> tuple[str, str]:
+async def horodater() -> tuple[str, str, str]:
     fin = datetime.now(UTC)
     debut = fin - timedelta(days=7)
-    return fin.isoformat(), debut.strftime("%d/%m/%Y")
+    return (
+        fin.isoformat(),
+        fin.strftime("%d/%m/%Y"),
+        f"du {debut.strftime('%d/%m/%Y')} au {fin.strftime('%d/%m/%Y')}",
+    )
 
 
 @workflows.workflow.define(name="veille-inondations")
 class VeilleInondationsWorkflow:
     @workflows.workflow.entrypoint
     async def run(self, input: VeilleInput) -> VeilleOutput:
-        horodatage, debut = await horodater()
-        resume = await collecter_veille_agences(input.sujet, input.jours, debut)
+        horodatage, aujourdhui, periode = await horodater()
+        resume = await collecter_veille_agences(input.sujet, aujourdhui, periode)
         return VeilleOutput(
             sujet=input.sujet,
-            periode=f"du {debut} au {horodatage[:10]}",
+            periode=periode,
             resume=resume,
             horodatage=horodatage,
         )
