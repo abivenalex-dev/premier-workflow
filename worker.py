@@ -1,11 +1,8 @@
-"""Workflows Mistral d'Alexandre : premier-test et veille hebdo inondations."""
+"""Workflows Mistral d'Alexandre : premier-test et veille hebdo AFP inondations."""
 
 import asyncio
 import signal
-import urllib.parse
-import urllib.request
-from datetime import UTC, datetime
-from xml.etree import ElementTree
+from datetime import UTC, datetime, timedelta
 
 import mistralai.workflows as workflows
 from mistralai.workflows.client import get_mistral_client
@@ -37,85 +34,80 @@ class PremierTestWorkflow:
 
 
 class VeilleInput(BaseModel):
-    requete: str = "inondations Seine-Maritime"
-    max_titres: int = 25
+    sujet: str = "inondations, crues et gestion de l'eau en Seine-Maritime (France)"
+    jours: int = 7
 
 
 class VeilleOutput(BaseModel):
-    requete: str
-    nb_titres: int
+    sujet: str
+    periode: str
     resume: str
     horodatage: str
 
 
 @workflows.activity()
-async def collecter_titres(requete: str, max_titres: int) -> list[str]:
-    """Récupère les titres d'actualité depuis le flux RSS public de Google News."""
-    url = (
-        "https://news.google.com/rss/search?q="
-        + urllib.parse.quote(requete)
-        + "&hl=fr&gl=FR&ceid=FR:fr"
-    )
-    requete_http = urllib.request.Request(
-        url, headers={"User-Agent": "Mozilla/5.0 (compatible; veille-workflow/1.0)"}
-    )
-    with urllib.request.urlopen(requete_http, timeout=20) as reponse:
-        racine = ElementTree.fromstring(reponse.read())
-    titres = [
-        (element.findtext("title") or "").strip()
-        for element in racine.iter("item")
-    ]
-    return titres[:max_titres]
-
-
-@workflows.activity()
-async def resumer_titres(requete: str, titres: list[str]) -> str:
-    """Demande au modèle une synthèse en français des titres collectés."""
+async def collecter_veille_agences(sujet: str, jours: int, periode: str) -> str:
+    """Interroge un agent de recherche d'actualités premium (dépêches d'agences, AFP en priorité)."""
     client = get_mistral_client()
-    texte_titres = "\n".join(f"- {titre}" for titre in titres[:20])
-    reponse = await client.chat.complete_async(
-        model="mistral-small-latest",
-        messages=[
-            {
-                "role": "system",
-                "content": (
-                    "Tu rédiges une veille d'actualité en français pour un gestionnaire "
-                    "de bassins versants en Seine-Maritime. Style factuel et bref. "
-                    "Tu ne fabriques aucun fait absent des titres."
-                ),
-            },
-            {
-                "role": "user",
-                "content": (
-                    f"Voici les titres de presse récents pour la requête : {requete}.\n"
-                    f"Rédige une synthèse de 5 à 10 phrases qui distingue les faits "
-                    f"marquants du contexte, et signale si l'actualité est pauvre.\n\n"
-                    f"{texte_titres}"
-                ),
-            },
-        ],
+    agent = await asyncio.to_thread(
+        client.beta.agents.create,
+        model="mistral-medium-latest",
+        name="veille-afp-ponctuel",
+        description="Agent de veille d'actualité par recherche premium, dépêches d'agences en priorité.",
+        instructions=(
+            "Tu es un veilleur d'actualité professionnel, standard agence de presse : "
+            "rigueur factuelle, neutralité, concision. Tu utilises la recherche premium "
+            "pour trouver les articles d'agences (AFP, Reuters) et de presse de référence. "
+            "Tu ne fabriques jamais un fait, une citation, un chiffre ou une source. "
+            "Tu réponds toujours en français."
+        ),
+        tools=[{"type": "web_search_premium"}],
     )
-    return reponse.choices[0].message.content
+    try:
+        reponse = await asyncio.to_thread(
+            client.beta.conversations.start,
+            agent_id=agent.id,
+            inputs=(
+                f"Aujourd'hui, nous sommes le {periode}. Rédige une veille d'actualité sur : "
+                f"{sujet}, couvrant les {jours} derniers jours. "
+                "Recherche d'abord les dépêches d'agences (AFP en priorité), puis la presse "
+                "de référence. Format attendu : un titre avec la période, puis 5 à 10 points "
+                "factuels du plus important au moins important, chacun daté et avec le nom "
+                "de sa source, puis une ligne « À surveiller » avec les prochains "
+                "rendez-vous attendus. Si l'actualité de la semaine est pauvre, dis-le "
+                "clairement au lieu de remplir avec du hors-sujet."
+            ),
+        )
+    finally:
+        await asyncio.to_thread(client.beta.agents.delete, agent_id=agent.id)
+
+    textes = []
+    for element in reponse.outputs:
+        contenu = getattr(element, "content", None)
+        if contenu and getattr(element, "type", "") == "message.output":
+            for morceau in contenu:
+                texte = getattr(morceau, "text", None)
+                if texte:
+                    textes.append(texte)
+    return "\n\n".join(textes) or "La veille n'a produit aucun texte cette semaine."
 
 
 @workflows.activity()
-async def horodater() -> str:
-    return datetime.now(UTC).isoformat()
+async def horodater() -> tuple[str, str]:
+    fin = datetime.now(UTC)
+    debut = fin - timedelta(days=7)
+    return fin.isoformat(), debut.strftime("%d/%m/%Y")
 
 
 @workflows.workflow.define(name="veille-inondations")
 class VeilleInondationsWorkflow:
     @workflows.workflow.entrypoint
     async def run(self, input: VeilleInput) -> VeilleOutput:
-        titres = await collecter_titres(input.requete, input.max_titres)
-        if titres:
-            resume = await resumer_titres(input.requete, titres)
-        else:
-            resume = "Aucun titre d'actualité trouvé cette semaine pour cette requête."
-        horodatage = await horodater()
+        horodatage, debut = await horodater()
+        resume = await collecter_veille_agences(input.sujet, input.jours, debut)
         return VeilleOutput(
-            requete=input.requete,
-            nb_titres=len(titres),
+            sujet=input.sujet,
+            periode=f"du {debut} au {horodatage[:10]}",
             resume=resume,
             horodatage=horodatage,
         )
